@@ -1,0 +1,66 @@
+name: "Eclyra Autonomous Pentest"
+description: "Run the open source Eclyra autonomous penetration testing platform against an authorized target in CI and upload the findings report as an artifact. No license key required."
+branding:
+  icon: "shield"
+  color: "purple"
+
+inputs:
+  target:
+    description: 'Authorized target for the campaign, for example "TARGET: https://juice-shop.local" or "TARGET: 10.0.4.12". Only test targets you are authorized to test.'
+    required: true
+  model:
+    description: 'Model id passed to the reasoning engine (an Opus class model is recommended for full autonomous campaigns).'
+    required: true
+  api_key:
+    description: 'LLM provider API key (stored as a repository secret). Never hardcode it.'
+    required: true
+  provider:
+    description: 'LLM provider (openrouter, anthropic, openai, or a local endpoint).'
+    required: false
+    default: "openrouter"
+  ref:
+    description: 'Eclyra git ref to check out.'
+    required: false
+    default: "main"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Clone Eclyra (open source, AGPL-3.0)
+      shell: bash
+      run: git clone --depth 1 --branch "${{ inputs.ref }}" https://github.com/ECLYRA/ECLYRA.git eclyra
+
+    - name: Install and start the stack (non interactive, no license)
+      shell: bash
+      working-directory: eclyra
+      env:
+        OPENROUTER_PROVIDER: ${{ inputs.provider }}
+        OPENROUTER_API_KEY: ${{ inputs.api_key }}
+        OPENCODE_MODEL: ${{ inputs.model }}
+      run: |
+        chmod +x install.sh
+        ./install.sh
+
+    - name: Run the autonomous pentest
+      shell: bash
+      working-directory: eclyra
+      run: |
+        echo "[CI] Eclyra campaign starting"
+        ./eclyra.sh run --agent pentest "${{ inputs.target }}"
+
+    - name: Collect findings reports
+      if: always()
+      shell: bash
+      run: |
+        mkdir -p eclyra-reports
+        for f in $(docker exec opencode bash -c "ls /opt/eclyra/mcp/server/data/reports/*.md 2>/dev/null"); do
+          docker exec opencode cat "$f" > "eclyra-reports/$(basename "$f")"
+        done
+        ls -la eclyra-reports || true
+
+    - name: Upload findings reports
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: eclyra-reports
+        path: eclyra-reports/
